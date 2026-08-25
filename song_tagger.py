@@ -19,21 +19,35 @@ class MusicTagger(QWidget):
         layout = QVBoxLayout(self)
 
         # Metadata
-        row = QHBoxLayout()
-        row.addWidget(QLabel("Artist:"))
+        row1 = QHBoxLayout()
+
+        row1.addWidget(QLabel("Artist:"))
         self.artist = QLineEdit()
-        row.addWidget(self.artist)
+        row1.addWidget(self.artist)
 
-        row.addWidget(QLabel("Album:"))
+        row1.addWidget(QLabel("Album:"))
         self.album = QLineEdit()
-        row.addWidget(self.album)
+        row1.addWidget(self.album)
 
-        row.addWidget(QLabel("Release date:"))
+        row2 = QHBoxLayout()
+
+        row2.addWidget(QLabel("Album artist:"))
+        self.album_artist = QLineEdit()
+        row2.addWidget(self.album_artist)
+
+        row2.addWidget(QLabel("Genre:")) 
+        self.genre = QLineEdit()  
+        row2.addWidget(self.genre)
+
+        row3 = QHBoxLayout()
+        row3.addWidget(QLabel("Release date:"))
         self.release_date = QLineEdit()
         self.release_date.setPlaceholderText("YYYY-MM-DD")
-        row.addWidget(self.release_date)
-        
-        layout.addLayout(row)
+        row3.addWidget(self.release_date)
+
+        layout.addLayout(row1)
+        layout.addLayout(row2)
+        layout.addLayout(row3)
 
         # Image path
         image_row = QHBoxLayout()
@@ -93,41 +107,51 @@ class MusicTagger(QWidget):
     def apply_tags(self):
         artist = self.artist.text().strip()
         album = self.album.text().strip()
+        album_artist = self.album_artist.text().strip()
+        genre = self.genre.text().strip()
         date = self.release_date.text().strip()
         image = Path(self.image_path.text()) if self.image_path.text() else None
-
-        if not artist:
-            QMessageBox.warning(self, "Missing data", "Enter an artist.")
-            return
-
-        if not album:
-            QMessageBox.warning(self, "Missing data", "Enter an album.")
-            return
 
         if self.songs.count() == 0:
             QMessageBox.warning(self, "Missing data", "Add at least one song.")
             return
 
-        # This example writes common tags. Artwork handling is deliberately
-        # omitted here because it differs between MP3/FLAC/M4A/OGG.
+        errors = []
         for index in range(self.songs.count()):
             path = Path(self.songs.item(index).text())
-            audio = File(path, easy=True)
+            try:
+                audio = File(path, easy=True)
+                if audio is None:
+                    errors.append(f"{path.name}: unsupported format")
+                    continue
+                if artist:
+                    audio["artist"] = artist
+                if album:
+                    audio["album"] = album
+                if album_artist:
+                    audio["albumartist"] = album_artist
+                if genre:
+                    audio["genre"] = genre
+                if date:
+                    audio["date"] = date
+                audio["tracknumber"] = str(index + 1)
+                audio.save()
+            except Exception as e:
+                errors.append(f"{path.name}: {e}")
 
-            if audio is None:
-                continue
+        if errors:
+            QMessageBox.warning(
+                self,
+                "Completed with errors",
+                "Some files could not be updated:\n\n"
+                + "\n".join(errors)
+            )
+        else:
+            message = "Metadata and track numbers have been written."
+            if image:
+                message += f"\nArtwork selected: {image}"
 
-            audio["artist"] = artist
-            audio["album"] = album
-            audio["date"] = date
-            audio["tracknumber"] = str(index + 1)
-            audio.save()
-
-        QMessageBox.information(
-            self, "Done",
-            "Metadata and track numbers have been written."
-            + ("\nArtwork selected: " + str(image) if image else "")
-        )
+            QMessageBox.information(self,"Done",message)
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
