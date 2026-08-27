@@ -6,7 +6,11 @@ from PySide6.QtWidgets import (
     QFileDialog, QMessageBox
 )
 from PySide6.QtCore import Qt
+
 from mutagen import File
+from mutagen.easyid3 import EasyID3
+from mutagen.id3 import ID3, APIC, PictureType, ID3NoHeaderError
+from mutagen.mp4 import MP4, MP4Cover
 
 AUDIO_EXTENSIONS = {".mp3", ".flac", ".m4a", ".ogg", ".opus", ".wav"}
 
@@ -104,40 +108,196 @@ class MusicTagger(QWidget):
         for item in self.songs.selectedItems():
             self.songs.takeItem(self.songs.row(item))
 
+    def set_mp3_cover(self, path, image):
+        try:
+            tags = ID3(path)
+        except ID3NoHeaderError:
+            tags = ID3()
+
+        with open(image, "rb") as f:
+            image_data = f.read()
+
+        suffix = image.suffix.lower()
+
+        if suffix in [".jpg", ".jpeg"]:
+            mime = "image/jpeg"
+        elif suffix == ".png":
+            mime = "image/png"
+        else:
+            raise ValueError("Cover must be JPG, JPEG or PNG.")
+
+        # Remove existing covers
+        tags.delall("APIC")
+
+        # Add new front cover
+        tags.add(
+            APIC(
+                encoding=3,
+                mime=mime,
+                type=PictureType.COVER_FRONT,
+                desc="Cover",
+                data=image_data
+            )
+        )
+
+        return tags
+
+
+    def set_m4a_cover(self, path, image):
+        with open(image, "rb") as f:
+            image_data = f.read()
+
+        suffix = image.suffix.lower()
+
+        if suffix in [".jpg", ".jpeg"]:
+            image_format = MP4Cover.FORMAT_JPEG
+        elif suffix == ".png":
+            image_format = MP4Cover.FORMAT_PNG
+        else:
+            raise ValueError("Cover must be JPG, JPEG or PNG.")
+
+        audio = MP4(path)
+
+        # Replace existing artwork
+        audio["covr"] = [
+            MP4Cover(
+                image_data,
+                imageformat=image_format
+            )
+        ]
+
+        return audio
+
     def apply_tags(self):
         artist = self.artist.text().strip()
         album = self.album.text().strip()
         album_artist = self.album_artist.text().strip()
         genre = self.genre.text().strip()
         date = self.release_date.text().strip()
-        image = Path(self.image_path.text()) if self.image_path.text() else None
+
+        image = (
+            Path(self.image_path.text())
+            if self.image_path.text().strip()
+            else None
+        )
 
         if self.songs.count() == 0:
-            QMessageBox.warning(self, "Missing data", "Add at least one song.")
+            QMessageBox.warning(
+                self,
+                "Missing data",
+                "Add at least one song."
+            )
+            return
+
+        if image and not image.exists():
+            QMessageBox.warning(
+                self,
+                "Invalid artwork",
+                "The selected artwork file does not exist."
+            )
             return
 
         errors = []
+
         for index in range(self.songs.count()):
             path = Path(self.songs.item(index).text())
+
             try:
-                audio = File(path, easy=True)
-                if audio is None:
-                    errors.append(f"{path.name}: unsupported format")
-                    continue
-                if artist:
-                    audio["artist"] = artist
-                if album:
-                    audio["album"] = album
-                if album_artist:
-                    audio["albumartist"] = album_artist
-                if genre:
-                    audio["genre"] = genre
-                if date:
-                    audio["date"] = date
-                audio["tracknumber"] = str(index + 1)
-                audio.save()
+                extension = path.suffix.lower()
+
+                # -------------------------
+                # MP3
+                # -------------------------
+                if extension == ".mp3":
+                    try:
+                        audio = EasyID3(path)
+                    except ID3NoHeaderError:
+                        audio = EasyID3()
+                        audio.save(path)
+                        audio = EasyID3(path)
+
+                    if artist:
+                        audio["artist"] = artist
+
+                    if album:
+                        audio["album"] = album
+
+                    if album_artist:
+                        audio["albumartist"] = album_artist
+
+                    if genre:
+                        audio["genre"] = genre
+
+                    if date:
+                        audio["date"] = date
+
+                    audio["tracknumber"] = str(index + 1)
+
+                    # Save text metadata first
+                    audio.save()
+
+                    # Add artwork separately using ID3
+                    if image:
+                        tags = self.set_mp3_cover(path, image)
+                        tags.save(path, v2_version=3)
+
+                # -------------------------
+                # M4A
+                # -------------------------
+                elif extension in [".m4a", ".mp4"]:
+                    audio = MP4(path)
+
+                    if artist:
+                        audio["\xa9ART"] = [artist]
+
+                    if album:
+                        audio["\xa9alb"] = [album]
+
+                    if album_artist:
+                        audio["aART"] = [album_artist]
+
+                    if genre:
+                        audio["\xa9gen"] = [genre]
+
+                    if date:
+                        audio["\xa9day"] = [date]
+
+                    audio["trkn"] = [(index + 1, 0)]
+
+                    if image:
+                        with open(image, "rb") as f:
+                            image_data = f.read()
+
+                        suffix = image.suffix.lower()
+
+                        if suffix in [".jpg", ".jpeg"]:
+                            image_format = MP4Cover.FORMAT_JPEG
+                        elif suffix == ".png":
+                            image_format = MP4Cover.FORMAT_PNG
+                        else:
+                            raise ValueError(
+                                "Cover must be JPG, JPEG or PNG."
+                            )
+
+                        audio["covr"] = [
+                            MP4Cover(
+                                image_data,
+                                imageformat=image_format
+                            )
+                        ]
+
+                    # Save everything once
+                    audio.save()
+
+                else:
+                    errors.append(
+                        f"{path.name}: unsupported format"
+                    )
+
             except Exception as e:
-                errors.append(f"{path.name}: {e}")
+                errors.append(
+                    f"{path.name}: {type(e).__name__}: {e}"
+                )
 
         if errors:
             QMessageBox.warning(
@@ -147,11 +307,11 @@ class MusicTagger(QWidget):
                 + "\n".join(errors)
             )
         else:
-            message = "Metadata and track numbers have been written."
-            if image:
-                message += f"\nArtwork selected: {image}"
-
-            QMessageBox.information(self,"Done",message)
+            QMessageBox.information(
+                self,
+                "Done",
+                "Metadata, track numbers and artwork have been written."
+            )
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
