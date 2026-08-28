@@ -49,6 +49,11 @@ class MusicTagger(QWidget):
         self.release_date.setPlaceholderText("YYYY-MM-DD")
         row3.addWidget(self.release_date)
 
+        row3.addWidget(QLabel("Title:"))
+        self.title = QLineEdit()
+        self.title.setPlaceholderText("Optional — only used for one song")
+        row3.addWidget(self.title)
+
         layout.addLayout(row1)
         layout.addLayout(row2)
         layout.addLayout(row3)
@@ -82,6 +87,10 @@ class MusicTagger(QWidget):
         remove.clicked.connect(self.remove_selected)
         buttons.addWidget(remove)
 
+        clear = QPushButton("Clear all")
+        clear.clicked.connect(self.clear_all)
+        buttons.addWidget(clear)
+
         tag = QPushButton("Apply tags")
         tag.clicked.connect(self.apply_tags)
         buttons.addWidget(tag)
@@ -108,6 +117,9 @@ class MusicTagger(QWidget):
         for item in self.songs.selectedItems():
             self.songs.takeItem(self.songs.row(item))
 
+    def clear_all(self):
+        self.songs.clear()
+
     def set_mp3_cover(self, path, image):
         try:
             tags = ID3(path)
@@ -132,7 +144,7 @@ class MusicTagger(QWidget):
         # Add new front cover
         tags.add(
             APIC(
-                encoding=3,
+                encoding=1,
                 mime=mime,
                 type=PictureType.COVER_FRONT,
                 desc="Cover",
@@ -174,6 +186,7 @@ class MusicTagger(QWidget):
         album_artist = self.album_artist.text().strip()
         genre = self.genre.text().strip()
         date = self.release_date.text().strip()
+        title = self.title.text().strip()
 
         image = (
             Path(self.image_path.text())
@@ -231,6 +244,9 @@ class MusicTagger(QWidget):
                     if date:
                         audio["date"] = date
 
+                    if title and self.songs.count() == 1:
+                        audio["title"] = title
+
                     audio["tracknumber"] = str(index + 1)
 
                     # Save text metadata first
@@ -261,6 +277,9 @@ class MusicTagger(QWidget):
 
                     if date:
                         audio["\xa9day"] = [date]
+
+                    if title and self.songs.count() == 1:
+                        audio["\xa9nam"] = [title]
 
                     audio["trkn"] = [(index + 1, 0)]
 
