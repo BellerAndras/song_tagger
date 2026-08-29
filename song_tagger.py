@@ -9,10 +9,13 @@ from PySide6.QtCore import Qt
 
 from mutagen import File
 from mutagen.easyid3 import EasyID3
+
 from mutagen.id3 import ID3, APIC, PictureType, ID3NoHeaderError
 from mutagen.mp4 import MP4, MP4Cover
+from mutagen.flac import FLAC, Picture
 
-AUDIO_EXTENSIONS = {".mp3", ".flac", ".m4a", ".ogg", ".opus", ".wav"}
+#AUDIO_EXTENSIONS = {".mp3", ".flac", ".m4a", ".ogg", ".opus", ".wav"}
+AUDIO_EXTENSIONS = {".mp3", ".flac", ".m4a"}
 
 class MusicTagger(QWidget):
     def __init__(self):
@@ -42,6 +45,10 @@ class MusicTagger(QWidget):
         row2.addWidget(QLabel("Genre:")) 
         self.genre = QLineEdit()  
         row2.addWidget(self.genre)
+
+        row2.addWidget(QLabel("Disc:")) 
+        self.disc = QLineEdit()  
+        row2.addWidget(self.disc)
 
         row3 = QHBoxLayout()
         row3.addWidget(QLabel("Release date:"))
@@ -138,24 +145,14 @@ class MusicTagger(QWidget):
         else:
             raise ValueError("Cover must be JPG, JPEG or PNG.")
 
-        # Remove existing covers
         tags.delall("APIC")
 
-        # Add new front cover
-        tags.add(
-            APIC(
-                encoding=1,
-                mime=mime,
-                type=PictureType.COVER_FRONT,
-                desc="Cover",
-                data=image_data
-            )
-        )
+        tags.add(APIC(encoding=1,mime=mime,type=PictureType.COVER_FRONT,
+                desc="Cover",data=image_data,))
 
         return tags
 
-
-    def set_m4a_cover(self, path, image):
+    def set_m4a_cover(self, path, image, audio):
         with open(image, "rb") as f:
             image_data = f.read()
 
@@ -166,11 +163,10 @@ class MusicTagger(QWidget):
         elif suffix == ".png":
             image_format = MP4Cover.FORMAT_PNG
         else:
-            raise ValueError("Cover must be JPG, JPEG or PNG.")
+            raise ValueError(
+                "Cover must be JPG, JPEG or PNG."
+            )
 
-        audio = MP4(path)
-
-        # Replace existing artwork
         audio["covr"] = [
             MP4Cover(
                 image_data,
@@ -178,18 +174,43 @@ class MusicTagger(QWidget):
             )
         ]
 
-        return audio
+    def set_flac_cover(self, path, image, audio):
+        with open(image, "rb") as f:
+            image_data = f.read()
+
+        suffix = image.suffix.lower()
+
+        if suffix in [".jpg", ".jpeg"]:
+            mime = "image/jpeg"
+        elif suffix == ".png":
+            mime = "image/png"
+        else:
+            raise ValueError(
+                "Cover must be JPG, JPEG or PNG."
+            )
+
+        # Remove existing pictures
+        audio.clear_pictures()
+
+        picture = Picture()
+        picture.type = PictureType.COVER_FRONT
+        picture.mime = mime
+        picture.desc = "Cover"
+        picture.data = image_data
+
+        audio.add_picture(picture)
 
     def apply_tags(self):
+        title = self.title.text().strip()
         artist = self.artist.text().strip()
         album = self.album.text().strip()
         album_artist = self.album_artist.text().strip()
         genre = self.genre.text().strip()
         date = self.release_date.text().strip()
-        title = self.title.text().strip()
+        disc = self.disc.text().strip()
 
         image = (
-            Path(self.image_path.text())
+            Path(self.image_path.text().strip())
             if self.image_path.text().strip()
             else None
         )
@@ -210,24 +231,66 @@ class MusicTagger(QWidget):
             )
             return
 
+        if image and image.suffix.lower() not in [
+            ".jpg",
+            ".jpeg",
+            ".png",
+        ]:
+            QMessageBox.warning(
+                self,
+                "Invalid artwork",
+                "Artwork must be JPG, JPEG or PNG."
+            )
+            return
+
+        # Disc must be a number if supplied
+        if disc:
+            try:
+                disc_number = int(disc)
+
+                if disc_number < 1:
+                    raise ValueError
+
+            except ValueError:
+                QMessageBox.warning(
+                    self,
+                    "Invalid disc number",
+                    "Disc number must be a positive integer."
+                )
+                return
+        else:
+            disc_number = None
+
         errors = []
 
+        # Title is deliberately only applied when
+        # exactly one song is imported.
+        single_song = self.songs.count() == 1
+
         for index in range(self.songs.count()):
-            path = Path(self.songs.item(index).text())
+            path = Path(
+                self.songs.item(index).text()
+            )
 
             try:
                 extension = path.suffix.lower()
 
-                # -------------------------
+                # =================================================
                 # MP3
-                # -------------------------
+                # =================================================
+
                 if extension == ".mp3":
+
                     try:
                         audio = EasyID3(path)
+
                     except ID3NoHeaderError:
                         audio = EasyID3()
                         audio.save(path)
                         audio = EasyID3(path)
+
+                    if single_song and title:
+                        audio["title"] = title
 
                     if artist:
                         audio["artist"] = artist
@@ -244,24 +307,42 @@ class MusicTagger(QWidget):
                     if date:
                         audio["date"] = date
 
-                    if title and self.songs.count() == 1:
-                        audio["title"] = title
+                    audio["tracknumber"] = str(
+                        index + 1
+                    )
 
-                    audio["tracknumber"] = str(index + 1)
+                    if disc_number is not None:
+                        audio["discnumber"] = str(
+                            disc_number
+                        )
 
-                    # Save text metadata first
+                    # Save regular metadata first.
                     audio.save()
 
-                    # Add artwork separately using ID3
+                    # Artwork is handled with raw ID3 because
+                    # artwork is not an EasyID3 field.
                     if image:
-                        tags = self.set_mp3_cover(path, image)
-                        tags.save(path, v2_version=3)
+                        tags = self.set_mp3_cover(
+                            path,
+                            image
+                        )
 
-                # -------------------------
+                        # ID3v2.3 + UTF-16 for compatibility.
+                        tags.save(
+                            path,
+                            v2_version=3
+                        )
+
+                # =================================================
                 # M4A
-                # -------------------------
-                elif extension in [".m4a", ".mp4"]:
+                # =================================================
+
+                elif extension == ".m4a":
+
                     audio = MP4(path)
+
+                    if single_song and title:
+                        audio["\xa9nam"] = [title]
 
                     if artist:
                         audio["\xa9ART"] = [artist]
@@ -278,34 +359,76 @@ class MusicTagger(QWidget):
                     if date:
                         audio["\xa9day"] = [date]
 
-                    if title and self.songs.count() == 1:
-                        audio["\xa9nam"] = [title]
+                    # Track number
+                    audio["trkn"] = [
+                        (
+                            index + 1,
+                            0
+                        )
+                    ]
 
-                    audio["trkn"] = [(index + 1, 0)]
-
-                    if image:
-                        with open(image, "rb") as f:
-                            image_data = f.read()
-
-                        suffix = image.suffix.lower()
-
-                        if suffix in [".jpg", ".jpeg"]:
-                            image_format = MP4Cover.FORMAT_JPEG
-                        elif suffix == ".png":
-                            image_format = MP4Cover.FORMAT_PNG
-                        else:
-                            raise ValueError(
-                                "Cover must be JPG, JPEG or PNG."
-                            )
-
-                        audio["covr"] = [
-                            MP4Cover(
-                                image_data,
-                                imageformat=image_format
+                    # Disc number
+                    if disc_number is not None:
+                        audio["disk"] = [
+                            (
+                                disc_number,
+                                0
                             )
                         ]
 
-                    # Save everything once
+                    if image:
+                        self.set_m4a_cover(
+                            path,
+                            image,
+                            audio
+                        )
+
+                    # Everything saved once.
+                    audio.save()
+
+                # =================================================
+                # FLAC
+                # =================================================
+
+                elif extension == ".flac":
+
+                    audio = FLAC(path)
+
+                    if single_song and title:
+                        audio["title"] = title
+
+                    if artist:
+                        audio["artist"] = artist
+
+                    if album:
+                        audio["album"] = album
+
+                    if album_artist:
+                        audio["albumartist"] = album_artist
+
+                    if genre:
+                        audio["genre"] = genre
+
+                    if date:
+                        audio["date"] = date
+
+                    audio["tracknumber"] = str(
+                        index + 1
+                    )
+
+                    if disc_number is not None:
+                        audio["discnumber"] = str(
+                            disc_number
+                        )
+
+                    if image:
+                        self.set_flac_cover(
+                            path,
+                            image,
+                            audio
+                        )
+
+                    # Everything saved once.
                     audio.save()
 
                 else:
@@ -315,8 +438,13 @@ class MusicTagger(QWidget):
 
             except Exception as e:
                 errors.append(
-                    f"{path.name}: {type(e).__name__}: {e}"
+                    f"{path.name}: "
+                    f"{type(e).__name__}: {e}"
                 )
+
+        # =========================================================
+        # Result
+        # =========================================================
 
         if errors:
             QMessageBox.warning(
@@ -325,11 +453,13 @@ class MusicTagger(QWidget):
                 "Some files could not be updated:\n\n"
                 + "\n".join(errors)
             )
+
         else:
             QMessageBox.information(
                 self,
                 "Done",
-                "Metadata, track numbers and artwork have been written."
+                "Metadata, track numbers and artwork "
+                "have been written."
             )
 
 if __name__ == "__main__":
